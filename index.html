@@ -19,6 +19,14 @@
       <span class="material-symbols-outlined logo-icon">flight_takeoff</span>
       <h1 id="header-title">TabiMemo</h1>
     </div>
+    <div class="header-actions">
+      <select id="trip-selector" class="trip-select">
+        <!-- Injected by JS -->
+      </select>
+      <button id="btn-add-trip" class="btn-icon-sm" title="旅行を追加">
+        <span class="material-symbols-outlined">add</span>
+      </button>
+    </div>
   </header>
 
   <!-- Main Container (SPA Views) -->
@@ -272,8 +280,7 @@
             <div class="form-group flex-1">
               <label for="expense-payer">支払った人</label>
               <select id="expense-payer">
-                <option value="me">自分</option>
-                <option value="friend">友達</option>
+                <!-- Injected by JS -->
               </select>
             </div>
             <div class="form-group flex-1 align-self-end">
@@ -340,12 +347,33 @@
         </form>
       </div>
 
+      <!-- Members Management Card -->
+      <div class="members-card card">
+        <h3>メンバー管理</h3>
+        <p class="help-text" style="margin-bottom: 12px; font-size: 11px;">割り勘・清算に使用するメンバーを追加・削除できます。</p>
+        <div class="members-list" id="settings-members-list">
+          <!-- Injected by JS -->
+        </div>
+        <form id="member-add-form" class="inline-form" style="margin-top: 16px;">
+          <div class="form-group text-group">
+            <input type="text" id="member-name-input" placeholder="名前を入力" required>
+          </div>
+          <button type="submit" class="btn btn-primary btn-icon-only">
+            <span class="material-symbols-outlined">person_add</span>
+          </button>
+        </form>
+      </div>
+
       <!-- Danger Zone -->
       <div class="danger-card card">
         <h3>データ管理</h3>
-        <p>アプリのすべてのデータ（チェックリスト、支出履歴、旅行設定）を初期化します。この操作は取り消せません。</p>
+        <p>現在選択している旅行の全データを削除します。この操作は取り消せません。</p>
+        <button id="btn-delete-current-trip" class="btn btn-danger btn-block" style="margin-bottom: 16px;">
+          <span class="material-symbols-outlined">delete</span> この旅行を削除
+        </button>
+        <p>アプリ全体のすべてのデータを初期化し、初期状態に戻します。</p>
         <button id="btn-reset-all" class="btn btn-danger btn-block">
-          <span class="material-symbols-outlined">delete_forever</span> すべてのデータを削除
+          <span class="material-symbols-outlined">delete_forever</span> すべてのデータを初期化
         </button>
       </div>
     </section>
@@ -375,6 +403,44 @@
       <span class="nav-label">設定</span>
     </button>
   </nav>
+
+  <!-- New Trip Modal -->
+  <div id="new-trip-modal" class="modal-overlay">
+    <div class="modal-content card">
+      <div class="modal-header">
+        <h3>新しい旅行を作成</h3>
+        <button id="btn-close-modal" class="btn-close">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <form id="new-trip-form">
+        <div class="form-group">
+          <label for="new-trip-title">旅行のタイトル</label>
+          <input type="text" id="new-trip-title" placeholder="例：温泉旅行、京都観光" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="new-trip-departure">出発日</label>
+            <input type="date" id="new-trip-departure" required>
+          </div>
+          <div class="form-group flex-1">
+            <label for="new-trip-return">帰宅日</label>
+            <input type="date" id="new-trip-return" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="new-trip-rate">外国為替レート (1外貨 ＝ ○○円)</label>
+          <div class="input-unit-group">
+            <input type="number" id="new-trip-rate" min="0" step="any" value="150" required>
+            <span class="input-unit">円</span>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">
+          <span class="material-symbols-outlined">add_circle</span> 旅行を作成
+        </button>
+      </form>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

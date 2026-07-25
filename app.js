@@ -1,17 +1,10 @@
 // --- State Management ---
 let state = {
-  settings: {
-    title: "",
-    departureDate: "",
-    returnDate: "", // 帰宅日
-    exchangeRate: 150 // デフォルト値
-  },
-  checklist: [],
-  schedule: [], // デイリー予定
-  expenses: []
+  activeTripId: "",
+  trips: {}
 };
 
-// Default items if checklist is empty
+// Default items if checklist is empty (For new trips)
 const DEFAULT_CHECKLIST = [
   { id: "d1", category: "貴重品", name: "パスポート / 身分証明書", checked: false },
   { id: "d2", category: "貴重品", name: "現金 / クレジットカード", checked: false },
@@ -23,23 +16,96 @@ const DEFAULT_CHECKLIST = [
   { id: "d8", category: "その他", name: "常備薬 / ばんそうこう", checked: false }
 ];
 
+// Get active trip helper
+function getActiveTrip() {
+  return state.trips[state.activeTripId];
+}
+
+// Migrate old data structure to new one
+function migrateData(oldState) {
+  const newTripId = "trip_" + Date.now();
+  const defaultTrip = {
+    id: newTripId,
+    settings: oldState.settings || { title: "最初の旅行", departureDate: "", returnDate: "", exchangeRate: 150 },
+    members: ["自分", "友達"],
+    checklist: oldState.checklist || [...DEFAULT_CHECKLIST],
+    schedule: oldState.schedule || [],
+    expenses: oldState.expenses || []
+  };
+
+  // Ensure initial dates are set
+  if (!defaultTrip.settings.departureDate) {
+    defaultTrip.settings.departureDate = new Date().toISOString().split("T")[0];
+  }
+  if (!defaultTrip.settings.returnDate) {
+    defaultTrip.settings.returnDate = defaultTrip.settings.departureDate;
+  }
+  if (!defaultTrip.settings.exchangeRate) {
+    defaultTrip.settings.exchangeRate = 150;
+  }
+
+  return {
+    activeTripId: newTripId,
+    trips: {
+      [newTripId]: defaultTrip
+    }
+  };
+}
+
+// Initialize Default State if empty
+function initDefaultState() {
+  const defaultTripId = "trip_" + Date.now();
+  state = {
+    activeTripId: defaultTripId,
+    trips: {
+      [defaultTripId]: {
+        id: defaultTripId,
+        settings: {
+          title: "温泉旅行",
+          departureDate: new Date().toISOString().split("T")[0],
+          returnDate: new Date().toISOString().split("T")[0],
+          exchangeRate: 150
+        },
+        members: ["自分", "友達A", "友達B"],
+        checklist: [...DEFAULT_CHECKLIST],
+        schedule: [],
+        expenses: []
+      }
+    }
+  };
+  saveState();
+}
+
 // Load from LocalStorage
 function loadState() {
   const saved = localStorage.getItem("tabimemo_state");
   if (saved) {
     try {
-      state = JSON.parse(saved);
-      // 後から追加されたプロパティの補完
-      if (!state.schedule) state.schedule = [];
-      if (!state.settings.returnDate) state.settings.returnDate = "";
+      const parsed = JSON.parse(saved);
+      if (parsed.trips && parsed.activeTripId) {
+        state = parsed;
+        // Fix any missing trip settings properties
+        for (const id in state.trips) {
+          const trip = state.trips[id];
+          if (!trip.members) trip.members = ["自分", "友達"];
+          if (!trip.checklist) trip.checklist = [];
+          if (!trip.schedule) trip.schedule = [];
+          if (!trip.expenses) trip.expenses = [];
+          if (!trip.settings) {
+            trip.settings = { title: "旅行", departureDate: "", returnDate: "", exchangeRate: 150 };
+          }
+        }
+      } else {
+        // 旧データ移行
+        state = migrateData(parsed);
+        saveState();
+      }
     } catch (e) {
       console.error("データの読み込みに失敗しました", e);
+      initDefaultState();
     }
   } else {
-    // 初回起動時はデフォルトのチェックリストをセット
-    state.checklist = [...DEFAULT_CHECKLIST];
-    state.schedule = [];
-    saveState();
+    initDefaultState();
   }
 }
 
@@ -56,11 +122,9 @@ navItems.forEach(item => {
   item.addEventListener("click", () => {
     const target = item.getAttribute("data-target");
     
-    // Update active tab buttons
     navItems.forEach(btn => btn.classList.remove("active"));
     item.classList.add("active");
 
-    // Update active views
     views.forEach(view => {
       if (view.id === target) {
         view.classList.add("active");
@@ -69,7 +133,6 @@ navItems.forEach(item => {
       }
     });
 
-    // Refresh view data on switch
     refreshAllViews();
   });
 });
@@ -88,17 +151,14 @@ function getTripCountdownState(startStr, endStr) {
   end.setHours(0, 0, 0, 0);
 
   if (today < start) {
-    // 出発前
     const diffTime = start.getTime() - today.getTime();
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     return { status: "before", days: diffDays };
   } else if (today >= start && today <= end) {
-    // 旅行中
     const diffTime = end.getTime() - today.getTime();
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     return { status: "during", days: diffDays };
   } else {
-    // 旅行後
     return { status: "after" };
   }
 }
@@ -127,8 +187,8 @@ function getTripDurationText(startStr, endStr) {
 // --- DOM Rendering & Logic ---
 let activeScheduleDate = ""; // 現在選択中の予定日 (YYYY-MM-DD)
 
-// Refresh everything
 function refreshAllViews() {
+  updateTripSelector();
   updateHomeView();
   updateScheduleView();
   updateChecklistView();
@@ -136,13 +196,90 @@ function refreshAllViews() {
   updateSettingsView();
 }
 
+// Update trip switcher dropdown in header
+function updateTripSelector() {
+  const selector = document.getElementById("trip-selector");
+  if (!selector) return;
+  
+  selector.innerHTML = "";
+  for (const id in state.trips) {
+    const trip = state.trips[id];
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = trip.settings.title || "未設定の旅行";
+    if (id === state.activeTripId) {
+      option.selected = true;
+    }
+    selector.appendChild(option);
+  }
+}
+
+// 1. HOME VIEW
+function updateHomeView() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  const titleEl = document.getElementById("home-trip-title");
+  const countdownEl = document.getElementById("countdown-days");
+  const periodEl = document.getElementById("home-trip-period");
+  const rateEl = document.getElementById("home-exchange-rate");
+  const statusMessageEl = document.getElementById("trip-status-message");
+  const countdownLabelEl = document.querySelector(".countdown-label");
+
+  // Title & Period
+  titleEl.textContent = activeTrip.settings.title || "未設定の旅行";
+  periodEl.textContent = getTripDurationText(activeTrip.settings.departureDate, activeTrip.settings.returnDate);
+
+  // Rate display
+  if (activeTrip.settings.exchangeRate) {
+    rateEl.textContent = `1外貨 = ${parseFloat(activeTrip.settings.exchangeRate).toLocaleString("ja-JP", { maximumFractionDigits: 2 })} 円`;
+  } else {
+    rateEl.textContent = "1外貨 = -- 円";
+  }
+
+  // Countdown State
+  const countdownState = getTripCountdownState(activeTrip.settings.departureDate, activeTrip.settings.returnDate);
+  if (countdownState.status === "not-set") {
+    countdownEl.textContent = "--";
+    countdownLabelEl.textContent = "Days Left";
+    statusMessageEl.textContent = "「設定」タブから旅行のタイトル、出発日、帰宅日、為替レートを設定しましょう！";
+  } else if (countdownState.status === "before") {
+    countdownEl.textContent = countdownState.days;
+    countdownLabelEl.textContent = "Days Left";
+    statusMessageEl.textContent = `出発まであと ${countdownState.days} 日です。忘れ物がないかチェックリストを確認し、計画を整えましょう！`;
+  } else if (countdownState.status === "during") {
+    countdownEl.textContent = countdownState.days;
+    countdownLabelEl.textContent = "Days to Return";
+    if (countdownState.days === 0) {
+      statusMessageEl.textContent = "旅行中！本日は最終日（帰宅日）です。最後まで安全に楽しみましょう！";
+    } else {
+      statusMessageEl.textContent = `旅行中！帰宅（最終日）まであと ${countdownState.days} 日です。快適な旅をお楽しみください！`;
+    }
+  } else if (countdownState.status === "after") {
+    countdownEl.textContent = "✔";
+    countdownLabelEl.textContent = "Finished";
+    statusMessageEl.textContent = "旅行は終了しました。支出の清算や旅の思い出整理を行いましょう。";
+  }
+
+  // Stats
+  const totalCheck = activeTrip.checklist.length;
+  const checkedCount = activeTrip.checklist.filter(item => item.checked).length;
+  document.getElementById("home-checklist-progress").textContent = `${checkedCount}/${totalCheck}`;
+
+  const totalExpense = activeTrip.expenses.reduce((sum, item) => sum + item.jpyAmount, 0);
+  document.getElementById("home-total-expenses").textContent = `¥${Math.round(totalExpense).toLocaleString()}`;
+}
+
 // 2. SCHEDULE VIEW
 function updateScheduleView() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const dateTabsEl = document.getElementById("schedule-date-tabs");
   const timelineListEl = document.getElementById("timeline-list");
   const dateLabelEl = document.getElementById("current-schedule-date-label");
 
-  const dates = getTripDates(state.settings.departureDate, state.settings.returnDate);
+  const dates = getTripDates(activeTrip.settings.departureDate, activeTrip.settings.returnDate);
 
   if (dates.length === 0) {
     dateTabsEl.innerHTML = "";
@@ -151,22 +288,19 @@ function updateScheduleView() {
     return;
   }
 
-  // アクティブな日付の初期設定 (現在設定値がない、または範囲外の場合)
   if (!activeScheduleDate || !dates.includes(activeScheduleDate)) {
     activeScheduleDate = dates[0];
   }
 
-  // 1. 日付タブボタンの描画
+  // Render Date selector tabs
   dateTabsEl.innerHTML = "";
-  dates.forEach((dateStr, idx) => {
+  dates.forEach((dateStr) => {
     const btn = document.createElement("button");
     btn.className = `date-tab-btn ${dateStr === activeScheduleDate ? 'active' : ''}`;
     
-    // 表示テキスト (例: 1日目 (7/18))
     const dateObj = new Date(dateStr);
     const dayOfWeek = ["日", "月", "火", "水", "木", "金", "土"][dateObj.getDay()];
-    const dateLabel = `${dateObj.getMonth() + 1}/${dateObj.getDate()}(${dayOfWeek})`;
-    btn.textContent = dateLabel;
+    btn.textContent = `${dateObj.getMonth() + 1}/${dateObj.getDate()}(${dayOfWeek})`;
     
     btn.addEventListener("click", () => {
       activeScheduleDate = dateStr;
@@ -175,15 +309,13 @@ function updateScheduleView() {
     dateTabsEl.appendChild(btn);
   });
 
-  // ラベル更新
   const activeDateObj = new Date(activeScheduleDate);
-  dateLabelEl.textContent = `${activeDateObj.getFullYear()}年${activeDateObj.getMonth() + 1}月${activeDateObj.getDate()}日のタイムライン`;
+  const dayOfWeekActive = ["日", "月", "火", "水", "木", "金", "土"][activeDateObj.getDay()];
+  dateLabelEl.textContent = `${activeDateObj.getFullYear()}年${activeDateObj.getMonth() + 1}月${activeDateObj.getDate()}日(${dayOfWeekActive}) のタイムライン`;
 
-  // 2. タイムラインの描画
+  // Render Timeline
   timelineListEl.innerHTML = "";
-  
-  // 該当日の予定をフィルタリング＆ソート
-  const daySchedule = state.schedule.filter(item => item.date === activeScheduleDate);
+  const daySchedule = activeTrip.schedule.filter(item => item.date === activeScheduleDate);
   sortScheduleItems(daySchedule);
 
   if (daySchedule.length === 0) {
@@ -272,89 +404,66 @@ function getCategoryName(cat) {
 }
 
 function deleteScheduleItem(id) {
-  state.schedule = state.schedule.filter(item => item.id !== id);
+  const activeTrip = getActiveTrip();
+  activeTrip.schedule = activeTrip.schedule.filter(item => item.id !== id);
   saveState();
   updateScheduleView();
+  updateHomeView();
 }
 
-// 1. HOME VIEW
-function updateHomeView() {
-  const titleEl = document.getElementById("home-trip-title");
-  const countdownEl = document.getElementById("countdown-days");
-  const periodEl = document.getElementById("home-trip-period");
-  const rateEl = document.getElementById("home-exchange-rate");
-  const statusMessageEl = document.getElementById("trip-status-message");
-  const countdownLabelEl = document.querySelector(".countdown-label");
+// Add Schedule Item
+document.getElementById("schedule-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+  
+  const category = document.getElementById("schedule-category").value;
+  const noTime = document.getElementById("schedule-no-time").checked;
+  const time = noTime ? "" : document.getElementById("schedule-time").value;
+  const activity = document.getElementById("schedule-activity").value.trim();
 
-  // Title & Period
-  if (state.settings.title) {
-    titleEl.textContent = state.settings.title;
-  } else {
-    titleEl.textContent = "未設定の旅行";
+  if (activeScheduleDate && activity) {
+    const newItem = {
+      id: Date.now().toString(),
+      date: activeScheduleDate,
+      time: time,
+      category: category,
+      activity: activity
+    };
+    
+    activeTrip.schedule.push(newItem);
+    saveState();
+    updateScheduleView();
+    updateHomeView();
+
+    document.getElementById("schedule-activity").value = "";
+    document.getElementById("schedule-time").value = "";
+    document.getElementById("schedule-no-time").checked = false;
+    document.getElementById("schedule-time").disabled = false;
   }
-  periodEl.textContent = getTripDurationText(state.settings.departureDate, state.settings.returnDate);
+});
 
-  // Rate display
-  if (state.settings.exchangeRate) {
-    rateEl.textContent = `1外貨 = ${parseFloat(state.settings.exchangeRate).toLocaleString("ja-JP", { maximumFractionDigits: 2 })} 円`;
-  } else {
-    rateEl.textContent = "1外貨 = -- 円";
-  }
-
-  // Countdown State
-  const countdownState = getTripCountdownState(state.settings.departureDate, state.settings.returnDate);
-  if (countdownState.status === "not-set") {
-    countdownEl.textContent = "--";
-    countdownLabelEl.textContent = "Days Left";
-    statusMessageEl.textContent = "「設定」タブから旅行のタイトル、出発日、帰宅日、為替レートを設定しましょう！";
-  } else if (countdownState.status === "before") {
-    countdownEl.textContent = countdownState.days;
-    countdownLabelEl.textContent = "Days Left";
-    statusMessageEl.textContent = `出発まであと ${countdownState.days} 日です。忘れ物がないかチェックリストを確認し、計画を整えましょう！`;
-  } else if (countdownState.status === "during") {
-    countdownEl.textContent = countdownState.days;
-    countdownLabelEl.textContent = "Days to Return";
-    if (countdownState.days === 0) {
-      statusMessageEl.textContent = "旅行中！本日は最終日（帰宅日）です。最後まで安全に楽しみましょう！";
-    } else {
-      statusMessageEl.textContent = `旅行中！帰宅（最終日）まであと ${countdownState.days} 日です。快適な旅をお楽しみください！`;
-    }
-  } else if (countdownState.status === "after") {
-    countdownEl.textContent = "✔";
-    countdownLabelEl.textContent = "Finished";
-    statusMessageEl.textContent = "旅行は終了しました。支出の清算や旅の思い出整理を行いましょう。";
-  }
-
-  // Home Quick Stats
-  // Checklist
-  const totalCheck = state.checklist.length;
-  const checkedCount = state.checklist.filter(item => item.checked).length;
-  document.getElementById("home-checklist-progress").textContent = `${checkedCount}/${totalCheck}`;
-
-  // Expenses
-  const totalExpense = state.expenses.reduce((sum, item) => sum + item.jpyAmount, 0);
-  document.getElementById("home-total-expenses").textContent = `¥${Math.round(totalExpense).toLocaleString()}`;
-}
-
-// 2. CHECKLIST VIEW
+// 3. CHECKLIST VIEW
 function updateChecklistView() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const progressPercentageEl = document.getElementById("checklist-percentage");
   const progressBarFillEl = document.getElementById("checklist-progress-bar");
   
-  const total = state.checklist.length;
-  const checked = state.checklist.filter(item => item.checked).length;
+  const total = activeTrip.checklist.length;
+  const checked = activeTrip.checklist.filter(item => item.checked).length;
   const percent = total > 0 ? Math.round((checked / total) * 100) : 0;
 
   progressPercentageEl.textContent = `${percent}%`;
   progressBarFillEl.style.width = `${percent}%`;
 
-  // Render categories
   const categories = ["貴重品", "ガジェット", "衣服", "その他"];
   categories.forEach(cat => {
     const listEl = document.getElementById(getCategoryListId(cat));
     listEl.innerHTML = "";
     
-    const items = state.checklist.filter(item => item.category === cat);
+    const items = activeTrip.checklist.filter(item => item.category === cat);
     
     if (items.length === 0) {
       listEl.innerHTML = `<li class="text-muted" style="font-size: 12px; padding: 8px 4px;">アイテムがありません</li>`;
@@ -390,25 +499,30 @@ function getCategoryListId(category) {
 }
 
 function toggleChecklistItem(id) {
-  const item = state.checklist.find(i => i.id === id);
+  const activeTrip = getActiveTrip();
+  const item = activeTrip.checklist.find(i => i.id === id);
   if (item) {
     item.checked = !item.checked;
     saveState();
     updateChecklistView();
-    updateHomeView(); // stats need update
+    updateHomeView();
   }
 }
 
 function deleteChecklistItem(id) {
-  state.checklist = state.checklist.filter(i => i.id !== id);
+  const activeTrip = getActiveTrip();
+  activeTrip.checklist = activeTrip.checklist.filter(i => i.id !== id);
   saveState();
   updateChecklistView();
   updateHomeView();
 }
 
-// Add Item
+// Add Checklist Item
 document.getElementById("checklist-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const category = document.getElementById("item-category").value;
   const name = document.getElementById("item-name").value.trim();
 
@@ -419,7 +533,7 @@ document.getElementById("checklist-form").addEventListener("submit", (e) => {
       name: name,
       checked: false
     };
-    state.checklist.push(newItem);
+    activeTrip.checklist.push(newItem);
     saveState();
     updateChecklistView();
     updateHomeView();
@@ -428,16 +542,18 @@ document.getElementById("checklist-form").addEventListener("submit", (e) => {
   }
 });
 
-// 3. EXPENSES VIEW & SETTLEMENT
+// 4. EXPENSES VIEW & SETTLEMENT
 const expenseAmountInput = document.getElementById("expense-amount");
 const expenseCurrencyInput = document.getElementById("expense-currency");
 const convertedPreviewEl = document.getElementById("converted-preview");
 
-// Live conversion preview
 function updateConversionPreview() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const amount = parseFloat(expenseAmountInput.value);
   const currency = expenseCurrencyInput.value;
-  const rate = parseFloat(state.settings.exchangeRate) || 1;
+  const rate = parseFloat(activeTrip.settings.exchangeRate) || 1;
 
   if (isNaN(amount) || amount <= 0) {
     convertedPreviewEl.textContent = "";
@@ -458,12 +574,15 @@ expenseCurrencyInput.addEventListener("change", updateConversionPreview);
 // Add Expense
 document.getElementById("expense-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const name = document.getElementById("expense-name").value.trim();
   const date = document.getElementById("expense-date").value;
   const amount = parseFloat(document.getElementById("expense-amount").value);
   const currency = document.getElementById("expense-currency").value;
   const payer = document.getElementById("expense-payer").value;
-  const rate = parseFloat(state.settings.exchangeRate) || 1;
+  const rate = parseFloat(activeTrip.settings.exchangeRate) || 1;
 
   if (name && date && !isNaN(amount)) {
     const jpyAmount = currency === "FC" ? Math.round(amount * rate) : Math.round(amount);
@@ -478,15 +597,13 @@ document.getElementById("expense-form").addEventListener("submit", (e) => {
       jpyAmount: jpyAmount
     };
 
-    state.expenses.push(newExpense);
-    // 日付順にソート (新しいのが上)
-    state.expenses.sort((a, b) => new Date(b.date) - new Date(a.date));
+    activeTrip.expenses.push(newExpense);
+    activeTrip.expenses.sort((a, b) => new Date(b.date) - new Date(a.date));
     
     saveState();
     updateExpensesView();
     updateHomeView();
 
-    // Reset Form (except date and currency for quick continuous entries)
     document.getElementById("expense-name").value = "";
     document.getElementById("expense-amount").value = "";
     convertedPreviewEl.textContent = "";
@@ -494,25 +611,32 @@ document.getElementById("expense-form").addEventListener("submit", (e) => {
 });
 
 function deleteExpense(id) {
-  state.expenses = state.expenses.filter(e => e.id !== id);
+  const activeTrip = getActiveTrip();
+  activeTrip.expenses = activeTrip.expenses.filter(e => e.id !== id);
   saveState();
   updateExpensesView();
   updateHomeView();
 }
 
 function updateExpensesView() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const listEl = document.getElementById("expense-list");
   const countBadge = document.getElementById("expense-count-badge");
   
   listEl.innerHTML = "";
-  countBadge.textContent = `${state.expenses.length} 件`;
+  countBadge.textContent = `${activeTrip.expenses.length} 件`;
 
-  if (state.expenses.length === 0) {
+  // Update payer selector dynamically
+  updateExpensePayerSelector();
+
+  if (activeTrip.expenses.length === 0) {
     listEl.innerHTML = `<li class="text-muted" style="text-align: center; padding: 24px;">登録された支出はありません。</li>`;
     return;
   }
 
-  state.expenses.forEach(exp => {
+  activeTrip.expenses.forEach(exp => {
     const li = document.createElement("li");
     li.className = "expense-item";
     
@@ -525,8 +649,8 @@ function updateExpensesView() {
         <span class="expense-item-name">${escapeHtml(exp.name)}</span>
         <div class="expense-item-meta">
           <span>${exp.date}</span>
-          <span class="payer-badge ${exp.payer === 'me' ? 'payer-me' : 'payer-friend'}">
-            ${exp.payer === 'me' ? '自分' : '友達'}
+          <span class="payer-badge payer-friend" style="background-color: var(--primary-light); color: var(--primary-hover);">
+            ${escapeHtml(exp.payer)}
           </span>
         </div>
       </div>
@@ -544,11 +668,35 @@ function updateExpensesView() {
   });
 }
 
-// Settlement / Bill Split Logic
-document.getElementById("btn-settle").addEventListener("click", () => {
-  const resultEl = document.getElementById("settlement-result");
+function updateExpensePayerSelector() {
+  const selector = document.getElementById("expense-payer");
+  if (!selector) return;
+  const activeTrip = getActiveTrip();
   
-  if (state.expenses.length === 0) {
+  const currentVal = selector.value;
+  selector.innerHTML = "";
+  
+  activeTrip.members.forEach(member => {
+    const option = document.createElement("option");
+    option.value = member;
+    option.textContent = member;
+    if (member === currentVal) {
+      option.selected = true;
+    }
+    selector.appendChild(option);
+  });
+}
+
+// 3+ People Settlement Logic
+document.getElementById("btn-settle").addEventListener("click", () => {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  const resultEl = document.getElementById("settlement-result");
+  const members = activeTrip.members;
+  const expenses = activeTrip.expenses;
+
+  if (expenses.length === 0) {
     resultEl.innerHTML = `
       <div class="settlement-result-empty">
         支出が記録されていないため、清算できません。
@@ -556,75 +704,198 @@ document.getElementById("btn-settle").addEventListener("click", () => {
     return;
   }
 
-  // Calculate totals
-  let myTotal = 0;
-  let friendTotal = 0;
+  if (members.length < 2) {
+    resultEl.innerHTML = `
+      <div class="settlement-result-empty">
+        清算するにはメンバーが2人以上必要です。「設定」タブでメンバーを追加してください。
+      </div>`;
+    return;
+  }
 
-  state.expenses.forEach(exp => {
-    if (exp.payer === "me") {
-      myTotal += exp.jpyAmount;
-    } else {
-      friendTotal += exp.jpyAmount;
+  // 1. 各メンバーの支払総額を集計
+  const paid = {};
+  members.forEach(m => paid[m] = 0);
+  
+  expenses.forEach(exp => {
+    if (paid[exp.payer] !== undefined) {
+      paid[exp.payer] += exp.jpyAmount;
     }
   });
 
-  const totalExpense = myTotal + friendTotal;
-  const halfExpense = totalExpense / 2;
-  
-  // Calculate who owes who
-  let conclusionText = "";
-  let conclusionIcon = "handshake";
-  
-  if (myTotal > friendTotal) {
-    const oweAmount = Math.round(myTotal - halfExpense);
-    conclusionText = `友達から自分へ <span style="font-size: 18px; color: var(--success); font-family: var(--font-display);">¥${oweAmount.toLocaleString()}</span> 支払ってください。`;
-    conclusionIcon = "call_made"; // Arrow pointing out (receive)
-  } else if (friendTotal > myTotal) {
-    const oweAmount = Math.round(friendTotal - halfExpense);
-    conclusionText = `自分から友達へ <span style="font-size: 18px; color: var(--danger); font-family: var(--font-display);">¥${oweAmount.toLocaleString()}</span> 支払ってください。`;
-    conclusionIcon = "call_received"; // Arrow pointing in (pay)
+  const totalExpense = Object.values(paid).reduce((sum, v) => sum + v, 0);
+  const averageExpense = totalExpense / members.length;
+
+  // 2. 平均との過不足を算出
+  const balances = [];
+  for (const name in paid) {
+    balances.push({
+      name: name,
+      amount: paid[name] - averageExpense
+    });
+  }
+
+  // 3. 債務者（払うべき人）と債権者（もらうべき人）に分ける
+  let debtors = balances.filter(b => b.amount < -0.01).map(b => ({ name: b.name, amount: -b.amount }));
+  let creditors = balances.filter(b => b.amount > 0.01).map(b => ({ name: b.name, amount: b.amount }));
+
+  debtors.sort((a, b) => b.amount - a.amount);
+  creditors.sort((a, b) => b.amount - a.amount);
+
+  // 4. 清算プランを計算
+  const transfers = [];
+  let dIdx = 0;
+  let cIdx = 0;
+
+  while (dIdx < debtors.length && cIdx < creditors.length) {
+    const debtor = debtors[dIdx];
+    const creditor = creditors[cIdx];
+
+    const amount = Math.min(debtor.amount, creditor.amount);
+    if (amount > 0.01) {
+      transfers.push({
+        from: debtor.name,
+        to: creditor.name,
+        amount: Math.round(amount)
+      });
+    }
+
+    debtor.amount -= amount;
+    creditor.amount -= amount;
+
+    if (debtor.amount <= 0.01) dIdx++;
+    if (creditor.amount <= 0.01) cIdx++;
+  }
+
+  // 5. UIの構築
+  let detailsHtml = "";
+  for (const name in paid) {
+    detailsHtml += `
+      <div class="settlement-row" style="font-size: 13px;">
+        <span class="label">${escapeHtml(name)} の支払総額:</span>
+        <span class="val">¥${Math.round(paid[name]).toLocaleString()} (${paid[name] >= averageExpense ? '+' : ''}¥${Math.round(paid[name] - averageExpense).toLocaleString()})</span>
+      </div>
+    `;
+  }
+
+  let transfersHtml = "";
+  if (transfers.length === 0) {
+    transfersHtml = `<div class="settlement-conclusion">
+      <span class="material-symbols-outlined icon">check_circle</span>
+      <div>全員の支払額が均衡しています。清算は不要です！</div>
+    </div>`;
   } else {
-    conclusionText = "支払額が同じです。清算の必要はありません！";
-    conclusionIcon = "check_circle";
+    transfersHtml = transfers.map(t => `
+      <div class="settlement-conclusion" style="border-top: 1px solid #a7f3d0; padding-top: 8px; margin-top: 8px;">
+        <span class="material-symbols-outlined icon">arrow_forward</span>
+        <div><strong>${escapeHtml(t.from)}</strong> から <strong>${escapeHtml(t.to)}</strong> へ <span style="font-size: 17px; color: var(--primary-hover); font-family: var(--font-display);">¥${t.amount.toLocaleString()}</span> 支払ってください。</div>
+      </div>
+    `).join("");
   }
 
   resultEl.innerHTML = `
     <div class="settlement-active-card">
-      <div class="settlement-row">
+      <div class="settlement-row" style="font-weight: 700;">
         <span class="label">全体の総支出:</span>
         <span class="val">¥${Math.round(totalExpense).toLocaleString()}</span>
       </div>
-      <div class="settlement-row">
+      <div class="settlement-row" style="margin-bottom: 8px; font-weight: 700;">
         <span class="label">1人あたりの負担額:</span>
-        <span class="val">¥${Math.round(halfExpense).toLocaleString()}</span>
+        <span class="val">¥${Math.round(averageExpense).toLocaleString()}</span>
       </div>
-      <div class="settlement-row" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(6, 95, 70, 0.2);">
-        <span class="label">自分の支払い総額:</span>
-        <span class="val">¥${Math.round(myTotal).toLocaleString()}</span>
+      <div style="border-top: 1px dashed rgba(6, 95, 70, 0.2); padding-top: 8px; margin-bottom: 8px;">
+        ${detailsHtml}
       </div>
-      <div class="settlement-row">
-        <span class="label">友達の支払い総額:</span>
-        <span class="val">¥${Math.round(friendTotal).toLocaleString()}</span>
-      </div>
-      <div class="settlement-conclusion">
-        <span class="material-symbols-outlined icon">${conclusionIcon}</span>
-        <div>${conclusionText}</div>
-      </div>
+      ${transfersHtml}
     </div>
   `;
 });
 
-// 4. SETTINGS VIEW
+// 5. SETTINGS VIEW & MEMBERS
 function updateSettingsView() {
-  document.getElementById("settings-title").value = state.settings.title || "";
-  document.getElementById("settings-departure").value = state.settings.departureDate || "";
-  document.getElementById("settings-return").value = state.settings.returnDate || "";
-  document.getElementById("settings-rate").value = state.settings.exchangeRate || "";
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  document.getElementById("settings-title").value = activeTrip.settings.title || "";
+  document.getElementById("settings-departure").value = activeTrip.settings.departureDate || "";
+  document.getElementById("settings-return").value = activeTrip.settings.returnDate || "";
+  document.getElementById("settings-rate").value = activeTrip.settings.exchangeRate || "";
+
+  updateMembersUI();
 }
+
+// Update settings members UI
+function updateMembersUI() {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  const listEl = document.getElementById("settings-members-list");
+  listEl.innerHTML = "";
+
+  activeTrip.members.forEach(member => {
+    const chip = document.createElement("div");
+    chip.className = "member-chip";
+    chip.innerHTML = `
+      <span>${escapeHtml(member)}</span>
+      <button class="member-chip-delete" onclick="deleteMember('${escapeHtml(member)}')" title="メンバーを削除">
+        <span class="material-symbols-outlined">close</span>
+      </button>
+    `;
+    listEl.appendChild(chip);
+  });
+}
+
+function deleteMember(name) {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  if (activeTrip.members.length <= 1) {
+    alert("メンバーは最低1人必要です。");
+    return;
+  }
+
+  // Check if member paid any expenses
+  const hasExpenses = activeTrip.expenses.some(e => e.payer === name);
+  if (hasExpenses) {
+    if (!confirm(`${name}さんが支払った記録が存在します。削除すると、その支出の清算計算に影響が出る可能性があります。本当に削除しますか？`)) {
+      return;
+    }
+  }
+
+  activeTrip.members = activeTrip.members.filter(m => m !== name);
+  saveState();
+  updateMembersUI();
+  updateExpensePayerSelector();
+  updateExpensesView(); 
+}
+
+// Add Member
+document.getElementById("member-add-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  const input = document.getElementById("member-name-input");
+  const name = input.value.trim();
+
+  if (name) {
+    if (activeTrip.members.includes(name)) {
+      alert("すでに同じ名前のメンバーが存在します。");
+      return;
+    }
+    activeTrip.members.push(name);
+    saveState();
+    updateMembersUI();
+    updateExpensePayerSelector();
+    input.value = "";
+  }
+});
 
 // Save Settings Form
 document.getElementById("settings-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
   const title = document.getElementById("settings-title").value.trim();
   const departure = document.getElementById("settings-departure").value;
   const returnDate = document.getElementById("settings-return").value;
@@ -636,34 +907,129 @@ document.getElementById("settings-form").addEventListener("submit", (e) => {
   }
 
   if (title && departure && returnDate && !isNaN(rate)) {
-    state.settings.title = title;
-    state.settings.departureDate = departure;
-    state.settings.returnDate = returnDate;
-    state.settings.exchangeRate = rate;
+    activeTrip.settings.title = title;
+    activeTrip.settings.departureDate = departure;
+    activeTrip.settings.returnDate = returnDate;
+    activeTrip.settings.exchangeRate = rate;
     
     saveState();
     refreshAllViews();
     
     alert("旅行の設定を保存しました！");
+  }
+});
+
+// Delete Current Trip
+document.getElementById("btn-delete-current-trip").addEventListener("click", () => {
+  const activeTrip = getActiveTrip();
+  if (!activeTrip) return;
+
+  if (confirm(`旅行「${activeTrip.settings.title || '未設定'}」のすべてのデータを完全に削除しますか？`)) {
+    delete state.trips[state.activeTripId];
     
-    // Switch to Home View automatically on first save or just to show the update
+    const remainingIds = Object.keys(state.trips);
+    if (remainingIds.length === 0) {
+      initDefaultState();
+    } else {
+      state.activeTripId = remainingIds[0];
+      saveState();
+    }
+    
+    refreshAllViews();
+    alert("旅行のデータを削除しました。");
     document.querySelector('.nav-item[data-target="view-home"]').click();
   }
 });
 
 // Reset All Data
 document.getElementById("btn-reset-all").addEventListener("click", () => {
-  if (confirm("本当にすべてのデータを削除してアプリを初期化しますか？この操作は取り消せません。")) {
+  if (confirm("本当にすべてのデータを削除してアプリを初期化しますか？すべての旅行データが消去されます。")) {
     localStorage.removeItem("tabimemo_state");
-    state = {
-      settings: { title: "", departureDate: "", returnDate: "", exchangeRate: 150 },
+    initDefaultState();
+    refreshAllViews();
+    alert("アプリのデータをすべて初期化しました。");
+    document.querySelector('.nav-item[data-target="view-home"]').click();
+  }
+});
+
+// --- Multiple Trips Actions ---
+const tripSelector = document.getElementById("trip-selector");
+tripSelector.addEventListener("change", (e) => {
+  state.activeTripId = e.target.value;
+  saveState();
+  
+  const activeTrip = getActiveTrip();
+  if (activeTrip && activeTrip.settings.departureDate) {
+    activeScheduleDate = activeTrip.settings.departureDate;
+  } else {
+    activeScheduleDate = "";
+  }
+  
+  refreshAllViews();
+});
+
+// Modal Actions
+const addTripBtn = document.getElementById("btn-add-trip");
+const newTripModal = document.getElementById("new-trip-modal");
+const closeModalBtn = document.getElementById("btn-close-modal");
+
+addTripBtn.addEventListener("click", () => {
+  newTripModal.classList.add("active");
+  const todayStr = new Date().toISOString().split("T")[0];
+  document.getElementById("new-trip-departure").value = todayStr;
+  document.getElementById("new-trip-return").value = todayStr;
+});
+
+closeModalBtn.addEventListener("click", () => {
+  newTripModal.classList.remove("active");
+});
+
+newTripModal.addEventListener("click", (e) => {
+  if (e.target === newTripModal) {
+    newTripModal.classList.remove("active");
+  }
+});
+
+// New Trip Form Submit
+document.getElementById("new-trip-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  
+  const title = document.getElementById("new-trip-title").value.trim();
+  const departure = document.getElementById("new-trip-departure").value;
+  const returnDate = document.getElementById("new-trip-return").value;
+  const rate = parseFloat(document.getElementById("new-trip-rate").value);
+
+  if (new Date(returnDate) < new Date(departure)) {
+    alert("帰宅日は出発日以降の日付にしてください。");
+    return;
+  }
+
+  if (title && departure && returnDate && !isNaN(rate)) {
+    const newTripId = "trip_" + Date.now();
+    state.trips[newTripId] = {
+      id: newTripId,
+      settings: {
+        title: title,
+        departureDate: departure,
+        returnDate: returnDate,
+        exchangeRate: rate
+      },
+      members: ["自分", "友達"],
       checklist: [...DEFAULT_CHECKLIST],
       schedule: [],
       expenses: []
     };
+    
+    state.activeTripId = newTripId;
+    activeScheduleDate = departure;
+    
     saveState();
+    newTripModal.classList.remove("active");
+    
+    document.getElementById("new-trip-form").reset();
+    
     refreshAllViews();
-    alert("データを初期化しました。");
+    alert("新しい旅行を作成しました！");
     document.querySelector('.nav-item[data-target="view-home"]').click();
   }
 });
@@ -682,14 +1048,9 @@ function escapeHtml(str) {
 document.addEventListener("DOMContentLoaded", () => {
   loadState();
 
-  // Set default dates in inputs
   const todayStr = new Date().toISOString().split("T")[0];
   document.getElementById("expense-date").value = todayStr;
-  
-  // Set default settings values in inputs
-  updateSettingsView();
 
-  // Schedule checkbox dynamic UI handler
   const noTimeCheckbox = document.getElementById("schedule-no-time");
   const timeInput = document.getElementById("schedule-time");
   if (noTimeCheckbox && timeInput) {
@@ -703,39 +1064,5 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Schedule Form submit handler
-  const scheduleForm = document.getElementById("schedule-form");
-  if (scheduleForm) {
-    scheduleForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      
-      const category = document.getElementById("schedule-category").value;
-      const noTime = document.getElementById("schedule-no-time").checked;
-      const time = noTime ? "" : document.getElementById("schedule-time").value;
-      const activity = document.getElementById("schedule-activity").value.trim();
-
-      if (activeScheduleDate && activity) {
-        const newItem = {
-          id: Date.now().toString(),
-          date: activeScheduleDate,
-          time: time,
-          category: category,
-          activity: activity
-        };
-        
-        state.schedule.push(newItem);
-        saveState();
-        updateScheduleView();
-
-        // Reset text & time inputs
-        document.getElementById("schedule-activity").value = "";
-        document.getElementById("schedule-time").value = "";
-        document.getElementById("schedule-no-time").checked = false;
-        timeInput.disabled = false;
-      }
-    });
-  }
-  
-  // Initial refresh of active view (Home)
   refreshAllViews();
 });
